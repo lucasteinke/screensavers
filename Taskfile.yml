@@ -1,0 +1,66 @@
+# Aufgaben für go-task (https://taskfile.dev). Übersicht: task
+version: "3"
+
+tasks:
+  default:
+    desc: Zeigt diese Übersicht
+    silent: true
+    cmds:
+      - task --list
+
+  test:
+    desc: Prüft und testet das Build-Programm
+    cmds:
+      - go vet ./...
+      - go test ./...
+
+  assets:
+    desc: Lädt three.js, Texturen, HDRIs und 3D-Modelle nach ./assets (einmalig, ~350 MB); macOS stellt neue Fotos frei
+    cmds:
+      - go run . assets
+
+  build:
+    desc: "Baut nach ./build: unter macOS die Bildschirmschoner, unter Linux die Plasma-Hintergründe"
+    deps: [assets]
+    cmds:
+      - go run . build
+
+  run:
+    desc: "Öffnet eine Szene direkt im Browser, ohne Installation: task run -- aquarium (pipes, maze, aquarium, aviary)"
+    deps: [assets]
+    cmds:
+      - go run . run {{.CLI_ARGS}}
+
+  serve:
+    desc: Liefert die Szenen für den Browser (http://localhost:8377/#scene=maze), ohne ihn zu öffnen
+    cmds:
+      - go run . serve
+
+  site:
+    desc: Schreibt die statische Seite für die Live-Vorschau nach ./_site
+    deps: [assets]
+    cmds:
+      - go run . site
+
+  credits:
+    desc: Schreibt CREDITS.md (Quelle und Lizenz jedes Assets) neu
+    cmds:
+      - go run . credits
+
+  install:
+    desc: "Baut und installiert: macOS nach ~/Library/Screen Savers, Linux als Plasma-Hintergrund"
+    deps: [build]
+    cmds:
+      - cmd: mkdir -p ~/Library/Screen\ Savers && cp -R build/*.saver ~/Library/Screen\ Savers/
+        platforms: [darwin]
+      # --upgrade ersetzt eine ältere Fassung, --install legt neu an
+      - cmd: for d in build/plasma/*/; do kpackagetool6 --type Plasma/Wallpaper --upgrade "$d" || kpackagetool6 --type Plasma/Wallpaper --install "$d"; done
+        platforms: [linux]
+
+  uninstall:
+    desc: Entfernt die installierten Schoner bzw. Hintergründe
+    cmds:
+      - cmd: rm -rf ~/Library/Screen\ Savers/{Rohre,Labyrinth,Aquarium,Vogelgarten,Voliere}.saver  # Voliere = alter Name
+        platforms: [darwin]
+      - cmd: for s in pipes maze aquarium aviary; do kpackagetool6 --type Plasma/Wallpaper --remove tech.genovate.saver.$s; done
+        platforms: [linux]

@@ -1,0 +1,6 @@
+# geladene Assets und Bauergebnisse; die freigestellten Fotos (photos/) gehören dagegen ins Repo
+assets/
+build/
+_site/
+.DS_Store
+.claude/

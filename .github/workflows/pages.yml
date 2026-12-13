@@ -1,0 +1,43 @@
+# Live-Vorschau auf GitHub Pages: lädt die Assets, baut die statische Seite, veröffentlicht sie.
+# Einmalig im Repo einschalten: Settings → Pages → Source "GitHub Actions".
+name: Live-Vorschau
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      # Texturen und Modelle ändern sich nur, wenn die Szenen andere nennen
+      - uses: actions/cache@v4
+        with:
+          path: assets
+          key: assets-${{ hashFiles('web/*.js', '*.go') }}
+          restore-keys: assets-
+      - run: go test ./...
+      - run: go run . assets
+      - run: go run . site
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: deploy
+        uses: actions/deploy-pages@v4

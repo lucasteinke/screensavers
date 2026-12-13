@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="de">
+<meta charset="utf-8">
+<title>Bildschirmschoner</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; font: 15px -apple-system, system-ui, sans-serif; }
+  canvas { display: block; width: 100%; height: 100%; }
+  #fade { position: fixed; inset: 0; background: #000; pointer-events: none; transition: opacity 1.2s; }
+  #fps { position: fixed; left: 12px; top: 10px; z-index: 2; padding: 3px 8px; border-radius: 4px; background: rgba(0,0,0,0.6); color: #7f7; font: 13px ui-monospace, monospace; }
+  #cfg { color: #eee; background: #1e1e1e; padding: 16px 20px; height: 100%; box-sizing: border-box; overflow: auto; }
+  #cfg h2 { margin: 0 0 12px; font-size: 17px; }
+  #cfg label { display: block; margin: 6px 0; }
+  #cfg .row { margin-top: 16px; display: flex; gap: 8px; align-items: center; }
+  #cfg button { font: inherit; padding: 4px 14px; }
+</style>
+<canvas id="c"></canvas>
+<div id="fade"></div>
+<div id="fps" hidden></div>
+<div id="cfg" hidden></div>
+<script src="three.min.js"></script>
+<script>
+// Rahmen für alle Szenen. Szene und Optionen kommen über den Hash:
+// #scene=aquarium&species=aal,goldfisch&count=12   (&config=1 zeigt die Optionen)
+// Jede Szene (pipes.js, maze.js, …) setzt window.SCENE = { init({scene, camera}), update(dt, t), catalog?, count? }.
+const P = new URLSearchParams(location.hash.slice(1));
+const SCENE_NAME = P.get('scene') || 'pipes';
+const ASSETS = 'assets/';
+const rnd = (a, b) => a + Math.random() * (b - a);
+const irnd = n => Math.random() * n | 0;
+const pick = a => a[irnd(a.length)];
+const lerp = (a, b, t) => a + (b - a) * t;
+const ease = t => t < 0.5 ? 2 * t * t : 1 - (2 - 2 * t) ** 2 / 2;
+
+const canvas = document.getElementById('c');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+const loader = new THREE.TextureLoader();
+const ANISO = renderer.capabilities.getMaxAnisotropy();
+
+function tex(file, srgb, rx = 1, ry = rx, onLoad) {
+  const t = loader.load(ASSETS + file, onLoad);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(rx, ry);
+  t.anisotropy = ANISO;
+  if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+// PBR-Material aus Poly-Haven-Texturen: Farbe, Normalen, arm = AO/Rauheit/Metall
+// relief > 0: die Fläche bekommt echte Höhen aus der Höhenkarte (braucht fein unterteilte Geometrie)
+function pbr(id, rx = 1, ry = rx, extra = {}, relief = 0) {
+  const arm = tex(`tex/${id}_arm.jpg`, false, rx, ry);
+  const m = new THREE.MeshStandardMaterial({
+    map: tex(`tex/${id}_diff.jpg`, true, rx, ry), normalMap: tex(`tex/${id}_nor.jpg`, false, rx, ry),
+    aoMap: arm, roughnessMap: arm, metalnessMap: arm, metalness: 1, ...extra,
+  });
+  if (relief) Object.assign(m, { displacementMap: tex(`tex/${id}_disp.jpg`, false, rx, ry), displacementScale: relief, displacementBias: -relief / 2 });
+  return m;
+}
+// 3D-Modelle: assets/models/<id>/model.js füllt MODELS[id] (aus glTF umgewandelt, siehe models.go)
+const MODELS = {};
+function modelParts(id) { // die Teile eines Modells als Meshes
+  const m = MODELS[id];
+  if (m.meshes) return m.meshes;
+  const bytes = b64 => Uint8Array.from(atob(b64), c => c.charCodeAt(0)).buffer, mats = {};
+  return m.meshes = m.parts.map(p => {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(bytes(p.pos)), 3));
+    g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(bytes(p.nor)), 3));
+    g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(bytes(p.uv)), 2));
+    g.setIndex(new THREE.BufferAttribute(new Uint32Array(bytes(p.idx)), 1));
+    g.computeBoundingBox();
+    const arm = p.arm && tex(`models/${id}/${p.arm}`, false);
+    const mat = mats[p.map] ||= new THREE.MeshStandardMaterial({
+      map: p.map && tex(`models/${id}/${p.map}`, true), normalMap: p.normalMap && tex(`models/${id}/${p.normalMap}`, false),
+      aoMap: arm || null, roughnessMap: arm || null, metalnessMap: arm || null, metalness: arm ? 1 : 0,
+      alphaTest: p.alpha || 0, side: p.double || p.alpha ? THREE.DoubleSide : THREE.FrontSide,
+    });
+    return new THREE.Mesh(g, mat);
+  });
+}
+// Stellt ein Modell mit dem Fuß auf (x, y, z). size = größte Ausdehnung in Metern.
+// part: nur dieses Teil (Sets aus mehreren Steinen, Fässern …), sonst das ganze Modell.
+function place(parent, id, x, y, z, size, part) {
+  const all = modelParts(id), use = part === undefined ? all : [all[part % all.length]];
+  const box = new THREE.Box3();
+  for (const m of use) box.union(m.geometry.boundingBox);
+  const d = box.getSize(new THREE.Vector3()), c = box.getCenter(new THREE.Vector3()), k = size / Math.max(d.x, d.y, d.z);
+  const g = new THREE.Group();
+  for (const m of use) { const o = m.clone(); o.position.set(-c.x, -box.min.y, -c.z); o.castShadow = o.receiveShadow = true; g.add(o); }
+  g.scale.setScalar(k); g.position.set(x, y, z); parent.add(g);
+  return g;
+}
+// shift (0..1) dreht das Rundumfoto waagerecht, damit die schöne Seite hinter der Szene liegt
+function envMap(file, cb, shift = 0) {
+  loader.load(ASSETS + file, t => {
+    if (shift) {
+      const img = t.image, c = document.createElement('canvas'), dx = Math.round(shift * img.width);
+      c.width = img.width; c.height = img.height;
+      const g = c.getContext('2d');
+      g.drawImage(img, -dx, 0); g.drawImage(img, img.width - dx, 0);
+      t = new THREE.CanvasTexture(c);
+    }
+    t.mapping = THREE.EquirectangularReflectionMapping;
+    t.colorSpace = THREE.SRGBColorSpace;
+    const pm = new THREE.PMREMGenerator(renderer);
+    cb(pm.fromEquirectangular(t).texture, t);
+    pm.dispose();
+  });
+}
+// Freigestelltes Foto als Textur; onSize bekommt Höhe/Breite, sobald es geladen ist
+function photo(key, onSize) {
+  const t = loader.load(`${ASSETS}photo/${key}.png`, t => onSize(t.image.height / t.image.width));
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = ANISO;
+  return t;
+}
+const fadeEl = document.getElementById('fade'), fps = document.getElementById('fps');
+// i: Bildrate ein/aus. 1/2/3/6/7/9: auf 15/24/30/60/75/90 Bilder pro Sekunde begrenzen, 0: unbegrenzt (auch per #cap=30)
+const CAPS = { 1: 15, 2: 24, 3: 30, 6: 60, 7: 75, 9: 90, 0: 0 };
+addEventListener('hashchange', () => location.reload()); // andere Szene über die Adresse
+let cap = +P.get('cap') || 0, due = 0;
+addEventListener('keydown', e => { if (e.key === 'i') fps.hidden = !fps.hidden; else if (e.key in CAPS) cap = CAPS[e.key]; });
+if (P.has('fps')) fps.hidden = false;
+const fade = (out, then) => { fadeEl.style.opacity = out ? 1 : 0; if (then) setTimeout(then, 1300); };
+// Optionen der Szene: ausgewählte Arten (Standard: alle) und Anzahl
+function species() {
+  const cat = window.SCENE.catalog, s = (P.get('species') || '').split(',').filter(k => cat[k]);
+  return s.length ? s : Object.keys(cat);
+}
+const count = () => Math.max(1, Math.min(80, +P.get('count') || window.SCENE.count || 10));
+
+function showConfig() {
+  const S = window.SCENE, box = document.getElementById('cfg'), sel = species();
+  canvas.hidden = true; fadeEl.hidden = true; box.hidden = false;
+  box.innerHTML = `<h2>${S.catalogTitle}</h2>` +
+    Object.entries(S.catalog).map(([k, s]) => `<label><input type="checkbox" value="${k}" ${sel.includes(k) ? 'checked' : ''}> ${s.name}</label>`).join('') +
+    `<div class="row"><label>Anzahl <input id="n" type="number" min="1" max="80" value="${count()}"></label></div>
+     <div class="row"><button id="ok">Speichern</button><button id="no">Abbrechen</button></div>`;
+  const send = v => window.webkit?.messageHandlers?.save ? window.webkit.messageHandlers.save.postMessage(v)
+                                                       : v !== null && (location.hash = `scene=${SCENE_NAME}&${v}`, location.reload());
+  const boxes = [...box.querySelectorAll('input[type=checkbox]')], ok = document.getElementById('ok');
+  box.onchange = () => ok.disabled = !boxes.some(b => b.checked);
+  ok.onclick = () => send(`species=${boxes.filter(b => b.checked).map(b => b.value).join(',')}&count=${Math.max(1, Math.min(80, +document.getElementById('n').value || 1))}`);
+  document.getElementById('no').onclick = () => send(null);
+}
+
+function start() {
+  const S = window.SCENE;
+  if (P.get('config') && S.catalog) return showConfig();
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.05, 400);
+  S.init({ scene, camera });
+  if (S.bloom) bloom = makeBloom(S.bloom);
+  const resize = () => {
+    renderer.setSize(innerWidth, innerHeight, false);
+    bloom?.resize();
+    camera.aspect = innerWidth / innerHeight;
+    camera.updateProjectionMatrix();
+    S.resize?.();
+  };
+  addEventListener('resize', resize); resize();
+  THREE.DefaultLoadingManager.onLoad = () => fade(false);
+  setTimeout(() => fade(false), 5000); // falls eine Textur fehlt
+  const clock = new THREE.Clock();
+  renderer.info.autoReset = false; // sonst zählt die Anzeige nur den letzten Durchgang
+  renderer.setAnimationLoop(now => {
+    if (cap) { // Bilder auslassen, bis das nächste fällig ist (1 ms Spiel, sonst fällt jedes zweite knapp durch)
+      if (now < due - 1) return;
+      due = Math.max(due + 1000 / cap, now);
+    }
+    const dt = Math.min(clock.getDelta(), 0.1); // 0,1: auch bei 15 Bildern pro Sekunde läuft die Zeit richtig
+    renderer.info.reset();
+    S.update(dt, clock.elapsedTime);
+    if (bloom) bloom.render(scene, camera); else renderer.render(scene, camera);
+    if (!fps.hidden && (fps.n = (fps.n || 0) + 1) && clock.elapsedTime - (fps.t || 0) >= 0.5) { // Anzeige zweimal je Sekunde
+      const i = renderer.info.render;
+      fps.textContent = `${Math.round(fps.n / (clock.elapsedTime - (fps.t || 0)))} fps${cap ? ' (max. ' + cap + ')' : ''} · ${(i.triangles / 1e6).toFixed(2)} Mio. Dreiecke · ${i.calls} Aufrufe`;
+      fps.n = 0; fps.t = clock.elapsedTime;
+    }
+  });
+}
+
+// Leuchten um helle Stellen (Fackeln, Glut, Glanzlichter): Szene in ein Zwischenbild rendern,
+// die hellen Anteile weichzeichnen und wieder addieren. Die Szene schaltet es mit bloom: <Stärke> ein.
+function makeBloom(strength) {
+  const half = { type: THREE.HalfFloatType };
+  const full = new THREE.WebGLRenderTarget(1, 1, { ...half, samples: 4 }), a = new THREE.WebGLRenderTarget(1, 1, half), b = new THREE.WebGLRenderTarget(1, 1, half);
+  const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1), quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2));
+  quad.frustumCulled = false;
+  const shader = (uniforms, body) => new THREE.ShaderMaterial({
+    uniforms, depthTest: false, depthWrite: false,
+    vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
+    fragmentShader: 'uniform sampler2D t; varying vec2 vUv;\n' + body,
+  });
+  const bright = shader({ t: { value: null } }, 'void main() { vec3 c = texture2D(t, vUv).rgb; gl_FragColor = vec4(c * smoothstep(1.0, 2.6, max(c.r, max(c.g, c.b))), 1.0); }');
+  const blur = shader({ t: { value: null }, d: { value: new THREE.Vector2() } }, `uniform vec2 d; void main() {
+    vec3 c = texture2D(t, vUv).rgb * 0.227;
+    c += (texture2D(t, vUv + d * 1.385).rgb + texture2D(t, vUv - d * 1.385).rgb) * 0.316;
+    c += (texture2D(t, vUv + d * 3.231).rgb + texture2D(t, vUv - d * 3.231).rgb) * 0.070;
+    gl_FragColor = vec4(c, 1.0); }`);
+  const mix = shader({ t: { value: null }, g: { value: a.texture }, k: { value: strength } }, `uniform sampler2D g; uniform float k; void main() {
+    gl_FragColor = vec4(texture2D(t, vUv).rgb + texture2D(g, vUv).rgb * k, 1.0);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }`);
+  const pass = (mat, src, target) => { mat.uniforms.t.value = src; quad.material = mat; renderer.setRenderTarget(target); renderer.render(quad, cam); };
+  return {
+    resize() {
+      const s = renderer.getDrawingBufferSize(new THREE.Vector2());
+      full.setSize(s.x, s.y); a.setSize(s.x >> 2, s.y >> 2); b.setSize(s.x >> 2, s.y >> 2);
+    },
+    render(scene, camera) {
+      renderer.setRenderTarget(full); renderer.render(scene, camera);
+      pass(bright, full.texture, a);
+      for (const r of [1, 2.2]) { // zwei Durchgänge: enger und weiter Schein
+        blur.uniforms.d.value.set(r / a.width, 0); pass(blur, a.texture, b);
+        blur.uniforms.d.value.set(0, r / a.height); pass(blur, b.texture, a);
+      }
+      pass(mix, full.texture, null);
+    },
+  };
+}
+let bloom;
+// Skripte nacheinander laden: erst die Szene, dann ihre 3D-Modelle, dann starten
+function load(src, then) { const s = document.createElement('script'); s.src = src; s.onload = then; document.body.append(s); }
+load(SCENE_NAME.replace(/\W/g, '') + '.js', function next() {
+  const id = (window.SCENE.models || []).find(id => !MODELS[id]);
+  if (id) load(`${ASSETS}models/${id}/model.js`, next); else start();
+});
+</script>
+</html>
