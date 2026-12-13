@@ -24,6 +24,7 @@ Tasten im Browser:
 | Taste | Wirkung |
 |---|---|
 | `i` | Bildrate, Dreiecke und Zeichenaufrufe ein-/ausblenden |
+| `f` | Vollbild ein/aus |
 | `1` `2` `3` `6` `7` `9` | auf 15 / 24 / 30 / 60 / 75 / 90 Bilder pro Sekunde begrenzen |
 | `0` | Begrenzung aufheben |
 

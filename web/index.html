@@ -117,11 +117,11 @@ function photo(key, onSize) {
   return t;
 }
 const fadeEl = document.getElementById('fade'), fps = document.getElementById('fps');
-// i: Bildrate ein/aus. 1/2/3/6/7/9: auf 15/24/30/60/75/90 Bilder pro Sekunde begrenzen, 0: unbegrenzt (auch per #cap=30)
+// i: Bildrate ein/aus. f: Vollbild. 1/2/3/6/7/9: auf 15/24/30/60/75/90 Bilder pro Sekunde begrenzen, 0: unbegrenzt (auch per #cap=30)
 const CAPS = { 1: 15, 2: 24, 3: 30, 6: 60, 7: 75, 9: 90, 0: 0 };
 addEventListener('hashchange', () => location.reload()); // andere Szene über die Adresse
 let cap = +P.get('cap') || 0, due = 0;
-addEventListener('keydown', e => { if (e.key === 'i') fps.hidden = !fps.hidden; else if (e.key in CAPS) cap = CAPS[e.key]; });
+addEventListener('keydown', e => { if (e.key === 'i') fps.hidden = !fps.hidden; else if (e.key === 'f') document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen(); else if (e.key in CAPS) cap = CAPS[e.key]; });
 if (P.has('fps')) fps.hidden = false;
 const fade = (out, then) => { fadeEl.style.opacity = out ? 1 : 0; if (then) setTimeout(then, 1300); };
 // Optionen der Szene: ausgewählte Arten (Standard: alle) und Anzahl
